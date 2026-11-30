@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.spconley98.nv-radio",
   "name": "Fallout Radio",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "author": "spconley98",
   "license": "MIT",
   "description": "Fallout radio in the bar: Radio New Vegas, Galaxy News Radio, Diamond City Radio, Appalachia Radio and six more fallout.fm stations on a CRT tuner whose scope moves to the music, with ten screen colors, CRT effects and stations you build from your own music",
@@ -33,7 +33,7 @@
       "flicker": false,
       "tunerSize": "normal",
       "font": "System monospace",
-      "barIcon": "radio",
+      "barIcon": "tabletop",
       "iconColored": false
     },
     "schema": [
@@ -131,6 +131,7 @@
         "type": "enum",
         "label": "Bar icon",
         "options": [
+          "tabletop",
           "radio",
           "tower",
           "handheld",
@@ -138,7 +139,8 @@
           "nuke",
           "music"
         ],
-        "defaultValue": "radio"
+        "defaultValue": "tabletop",
+        "description": "tabletop is a drawn 1950s cabinet radio; the others are icon-font glyphs."
       },
       {
         "key": "iconColored",

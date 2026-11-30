@@ -52,7 +52,7 @@ Or add them to the widget's entry in `~/.config/omarchy/shell.json`, like `{ "id
 | `flicker` | `false` | Faint CRT flicker while the tuner is open |
 | `tunerSize` | `normal` | `compact`, `normal` or `large` |
 | `font` | `System monospace` | `Monofonto` (the Fallout terminal font), `VT323`, `Share Tech Mono` or `Nimbus Mono`; falls back to monospace when not installed |
-| `barIcon` | `radio` | `radio`, `tower`, `handheld`, `radioactive`, `nuke` or `music` |
+| `barIcon` | `tabletop` | `tabletop` (a drawn 1950s cabinet radio), or the icon-font `radio`, `tower`, `handheld`, `radioactive`, `nuke` or `music` |
 | `iconColored` | `false` | Light the bar icon in the screen color while playing |
 | `tuningStatic` | `true` | Static between stations |
 | `autoplay` | `false` | Start playing when the desktop starts |

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -175,7 +176,9 @@ Panel {
   }
 
   // The bar button.
+  // "tabletop" is drawn below as a shape; the rest are Nerd Font glyphs.
   readonly property var barIcons: ({
+    tabletop: "",
     radio: "\u{F0439}",
     tower: "\u{F043B}",
     handheld: "\u{F043A}",
@@ -183,7 +186,9 @@ Panel {
     nuke: "\u{F06A4}",
     music: "\u{F075A}"
   })
-  readonly property string barIcon: root.barIcons[root.setting("barIcon", "radio")] || root.barIcons.radio
+  readonly property string barIconName: root.barIcons[root.setting("barIcon", "tabletop")] !== undefined
+    ? root.setting("barIcon", "tabletop") : "tabletop"
+  readonly property string barIcon: root.barIcons[root.barIconName]
   readonly property bool iconColored: root.setting("iconColored", false) === true
   readonly property bool tuningStatic: root.setting("tuningStatic", true) === true
   readonly property string musicDir: {
@@ -692,6 +697,7 @@ Panel {
     anchors.fill: parent
     bar: root.bar
     text: root.barIcon
+    iconComponent: root.barIconName === "tabletop" ? tabletopIcon : null
     slotSize: Style.bar.iconSlot
     // Optionally lit in the screen color while the radio is on.
     active: root.iconColored && root.wantPlaying
@@ -704,6 +710,25 @@ Panel {
       else root.toggle()
     }
     onWheelMoved: function(delta) { root.changeVolume(delta > 0 ? 5 : -5) }
+  }
+
+  // A 1950s tabletop radio: the cabinet's frame, grille slats either side of
+  // an oval dial with its needle, and two knobs. One even-odd path on a 22×18
+  // grid, so the face and the dial window are cut out and the bar shows through.
+  Component {
+    id: tabletopIcon
+    Shape {
+      width: 22
+      height: 18
+      preferredRendererType: Shape.CurveRenderer
+      ShapePath {
+        fillColor: button.active && button.useActiveColor ? button.activeColor : button.foreground
+        fillRule: ShapePath.OddEvenFill
+        strokeWidth: -1
+        strokeColor: "transparent"
+        PathSvg { path: "M 4.4 0 H 17.6 A 4.4 4.4 0 0 1 22 4.4 V 13.6 A 4.4 4.4 0 0 1 17.6 18 H 4.4 A 4.4 4.4 0 0 1 0 13.6 V 4.4 A 4.4 4.4 0 0 1 4.4 0 Z M 4.7 2.7 H 17.3 A 2.0 2.0 0 0 1 19.3 4.7 V 13.3 A 2.0 2.0 0 0 1 17.3 15.3 H 4.7 A 2.0 2.0 0 0 1 2.7 13.3 V 4.7 A 2.0 2.0 0 0 1 4.7 2.7 Z M 4.819999999999999 5.0 H 6.28 A 0.72 0.72 0 0 1 7.0 5.72 V 5.73 A 0.72 0.72 0 0 1 6.28 6.45 H 4.819999999999999 A 0.72 0.72 0 0 1 4.1 5.73 V 5.72 A 0.72 0.72 0 0 1 4.819999999999999 5.0 Z M 4.819999999999999 8.0 H 6.28 A 0.72 0.72 0 0 1 7.0 8.72 V 8.729999999999999 A 0.72 0.72 0 0 1 6.28 9.45 H 4.819999999999999 A 0.72 0.72 0 0 1 4.1 8.729999999999999 V 8.72 A 0.72 0.72 0 0 1 4.819999999999999 8.0 Z M 15.72 5.0 H 17.18 A 0.72 0.72 0 0 1 17.9 5.72 V 5.73 A 0.72 0.72 0 0 1 17.18 6.45 H 15.72 A 0.72 0.72 0 0 1 15.0 5.73 V 5.72 A 0.72 0.72 0 0 1 15.72 5.0 Z M 15.72 8.0 H 17.18 A 0.72 0.72 0 0 1 17.9 8.72 V 8.729999999999999 A 0.72 0.72 0 0 1 17.18 9.45 H 15.72 A 0.72 0.72 0 0 1 15.0 8.729999999999999 V 8.72 A 0.72 0.72 0 0 1 15.72 8.0 Z M 7.4 7.4 A 3.6 3.15 0 1 0 14.6 7.4 A 3.6 3.15 0 1 0 7.4 7.4 Z M 8.85 7.4 A 2.15 1.75 0 1 0 13.15 7.4 A 2.15 1.75 0 1 0 8.85 7.4 Z M 11.0 5.5 H 11.0 A 0.6 0.6 0 0 1 11.6 6.1 V 8.700000000000001 A 0.6 0.6 0 0 1 11.0 9.3 H 11.0 A 0.6 0.6 0 0 1 10.4 8.700000000000001 V 6.1 A 0.6 0.6 0 0 1 11.0 5.5 Z M 4.35 12.7 A 1.75 1.75 0 1 0 7.85 12.7 A 1.75 1.75 0 1 0 4.35 12.7 Z M 14.15 12.7 A 1.75 1.75 0 1 0 17.65 12.7 A 1.75 1.75 0 1 0 14.15 12.7 Z" }
+      }
+    }
   }
 
   // --------------------------------------------------------------- tuner
