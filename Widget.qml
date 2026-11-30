@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -76,14 +77,70 @@ Panel {
     green: { hi: "#41ff8c", mid: "#1f9a52", lo: "#0f4a28", bg: "#06140b" },
     amber: { hi: "#ffb642", mid: "#a8732a", lo: "#4a3210", bg: "#140d04" },
     blue: { hi: "#5cc8ff", mid: "#2f7aa6", lo: "#123448", bg: "#04101a" },
-    white: { hi: "#e8f0f0", mid: "#8a9696", lo: "#323a3a", bg: "#0a0c0c" }
+    white: { hi: "#e8f0f0", mid: "#8a9696", lo: "#323a3a", bg: "#0a0c0c" },
+    "vault-tec": { hi: "#ffd23f", mid: "#b8932a", lo: "#3d4a6e", bg: "#0a1530" },
+    "nuka-cola": { hi: "#ff4a4a", mid: "#a82c2c", lo: "#4a1414", bg: "#160405" },
+    quantum: { hi: "#4dfcff", mid: "#2c94b8", lo: "#2a1a52", bg: "#08041a" },
+    radiation: { hi: "#c8ff3a", mid: "#80a824", lo: "#3a4a10", bg: "#0e1404" },
+    "lucky 38": { hi: "#ff5fb4", mid: "#a8387a", lo: "#4a1836", bg: "#14040e" }
   })
-  readonly property var screenColors: palettes[root.setting("phosphor", "green")] || palettes.green
+  // One bright color is enough: the dim, faint and screen shades follow from
+  // it, so the theme accent and a custom hex get a whole matching screen.
+  function derivePalette(base) {
+    var c = Qt.color(base)
+    // A dark accent (light themes) would vanish on the dark glass.
+    if (c.hslLightness < 0.45) c = Qt.hsla(c.hslHue, c.hslSaturation, 0.62, 1)
+    function shade(k) { return Qt.rgba(c.r * k, c.g * k, c.b * k, 1) }
+    return { hi: c, mid: shade(0.6), lo: shade(0.29), bg: shade(0.08) }
+  }
+  readonly property string customColor: String(root.setting("customColor", "#41ff8c") || "").trim()
+  readonly property var screenColors: {
+    var pick = root.setting("phosphor", "green")
+    if (pick === "omarchy theme") return root.derivePalette(Commons.Color.accent)
+    if (pick === "custom") {
+      var hex = root.customColor.charAt(0) === "#" ? root.customColor : "#" + root.customColor
+      return /^#[0-9a-fA-F]{6}$/.test(hex) ? root.derivePalette(hex) : root.palettes.green
+    }
+    return root.palettes[pick] || root.palettes.green
+  }
   readonly property color phosphor: screenColors.hi
   readonly property color phosphorDim: screenColors.mid
   readonly property color phosphorFaint: screenColors.lo
   readonly property color screen: screenColors.bg
-  readonly property string mono: "monospace"
+
+  // CRT effects, each 0–100 in the settings.
+  readonly property real scanlines: Math.max(0, Math.min(100, root.setting("scanlines", 28))) / 100
+  readonly property real glow: Math.max(0, Math.min(100, root.setting("glow", 0))) / 100
+  readonly property real glassEdge: Math.max(0, Math.min(100, root.setting("glassEdge", 35))) / 100
+  readonly property bool flicker: root.setting("flicker", false) === true
+
+  // Tuner size and typeface. A font that isn't installed falls back to the
+  // system monospace rather than to whatever proportional font Qt picks.
+  readonly property real uiScale: ({ compact: 0.85, normal: 1, large: 1.2 })[root.setting("tunerSize", "normal")] || 1
+  function px(n) { return Style.space(n * root.uiScale) }
+  readonly property var fontFamilies: ({
+    "System monospace": "monospace",
+    "Monofonto": "Monofonto",
+    "VT323": "VT323",
+    "Share Tech Mono": "Share Tech Mono",
+    "Nimbus Mono": "Nimbus Mono PS"
+  })
+  readonly property string mono: {
+    var family = root.fontFamilies[root.setting("font", "System monospace")] || "monospace"
+    return family === "monospace" || Qt.fontFamilies().indexOf(family) >= 0 ? family : "monospace"
+  }
+
+  // The bar button.
+  readonly property var barIcons: ({
+    radio: "\u{F0439}",
+    tower: "\u{F043B}",
+    handheld: "\u{F043A}",
+    radioactive: "\u{F043C}",
+    nuke: "\u{F06A4}",
+    music: "\u{F075A}"
+  })
+  readonly property string barIcon: root.barIcons[root.setting("barIcon", "radio")] || root.barIcons.radio
+  readonly property bool iconColored: root.setting("iconColored", false) === true
   readonly property bool tuningStatic: root.setting("tuningStatic", true) === true
   readonly property string musicDir: {
     var dir = String(root.setting("musicFolder", "~/Music") || "~/Music").trim()
@@ -544,8 +601,11 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "󰐹"
+    text: root.barIcon
     slotSize: Style.bar.iconSlot
+    // Optionally lit in the screen color while the radio is on.
+    active: root.iconColored && root.wantPlaying
+    activeColor: root.phosphor
     opacity: root.wantPlaying ? 1.0 : 0.55
     tooltipText: root.opened ? "" : root.tooltip
     onPressed: function(b) {
@@ -566,8 +626,8 @@ Panel {
     centerOnBar: false
     padding: 0
     focusTarget: popup.loadedContent
-    contentWidth: Style.space(620)
-    contentHeight: Style.space(450)
+    contentWidth: root.px(620)
+    contentHeight: root.px(450)
 
     content: PanelKeyCatcher {
       id: keys
@@ -652,8 +712,26 @@ Panel {
         id: crt
         anchors.fill: parent
         color: root.screen
-        radius: Style.space(10)
+        radius: root.px(10)
         clip: true
+
+        // An old tube's uneven brightness, only while the tuner is open.
+        property real flickerLevel: 1
+        SequentialAnimation {
+          running: root.opened && root.flicker && !Style.reduceMotion
+          loops: Animation.Infinite
+          onRunningChanged: if (!running) crt.flickerLevel = 1
+          NumberAnimation { target: crt; property: "flickerLevel"; to: 0.93; duration: Style.duration(70) }
+          NumberAnimation { target: crt; property: "flickerLevel"; to: 1; duration: Style.duration(110) }
+          PauseAnimation { duration: Style.duration(900) }
+          NumberAnimation { target: crt; property: "flickerLevel"; to: 0.96; duration: Style.duration(50) }
+          NumberAnimation { target: crt; property: "flickerLevel"; to: 1; duration: Style.duration(80) }
+          PauseAnimation { duration: Style.duration(2300) }
+          NumberAnimation { target: crt; property: "flickerLevel"; to: 0.9; duration: Style.duration(40) }
+          NumberAnimation { target: crt; property: "flickerLevel"; to: 0.98; duration: Style.duration(60) }
+          NumberAnimation { target: crt; property: "flickerLevel"; to: 1; duration: Style.duration(140) }
+          PauseAnimation { duration: Style.duration(1600) }
+        }
 
         // Power-on: the picture opens out of a bright line across the middle.
         property real boot: 1
@@ -677,7 +755,18 @@ Panel {
         Item {
           id: picture
           anchors.fill: parent
-          opacity: crt.boot
+          opacity: crt.boot * crt.flickerLevel
+          // Phosphor bloom: every lit stroke bleeds a soft halo of its color.
+          layer.enabled: root.glow > 0
+          layer.effect: MultiEffect {
+            shadowEnabled: true
+            shadowColor: root.phosphor
+            shadowBlur: 0.3 + 0.7 * root.glow
+            shadowOpacity: 0.25 + 0.75 * root.glow
+            shadowHorizontalOffset: 0
+            shadowVerticalOffset: 0
+            blurMax: 24
+          }
           transform: Scale {
             origin.y: crt.height / 2
             yScale: 0.04 + 0.96 * crt.boot
@@ -688,12 +777,12 @@ Panel {
             id: title
             anchors.left: parent.left
             anchors.top: parent.top
-            anchors.leftMargin: Style.space(22)
-            anchors.topMargin: Style.space(16)
+            anchors.leftMargin: root.px(22)
+            anchors.topMargin: root.px(16)
             text: !root.editing ? "WASTELAND RADIO" : root.editId === "" ? "NEW STATION" : "EDIT STATION"
             color: root.phosphor
             font.family: root.mono
-            font.pixelSize: Style.space(20)
+            font.pixelSize: root.px(20)
             font.bold: true
             font.letterSpacing: 2
           }
@@ -701,26 +790,26 @@ Panel {
           Row {
             anchors.right: parent.right
             anchors.verticalCenter: title.verticalCenter
-            anchors.rightMargin: Style.space(22)
-            spacing: Style.space(14)
+            anchors.rightMargin: root.px(22)
+            spacing: root.px(14)
 
             Row {
               anchors.verticalCenter: parent.verticalCenter
-              spacing: Style.space(3)
+              spacing: root.px(3)
               Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "VOL "
                 color: root.phosphor
                 font.family: root.mono
-                font.pixelSize: Style.space(14)
+                font.pixelSize: root.px(14)
               }
               Repeater {
                 model: 10
                 Rectangle {
                   required property int index
                   anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(6)
-                  height: Style.space(8) + index * Style.space(1)
+                  width: root.px(6)
+                  height: root.px(8) + index * root.px(1)
                   color: root.volume > index * 10 ? root.phosphor : root.phosphorFaint
                 }
               }
@@ -731,7 +820,7 @@ Panel {
               text: !root.wantPlaying ? "□ OFF" : root.noSignal ? "◌ NO SIGNAL" : "■ ON AIR"
               color: root.phosphor
               font.family: root.mono
-              font.pixelSize: Style.space(14)
+              font.pixelSize: root.px(14)
             }
           }
 
@@ -740,9 +829,9 @@ Panel {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: title.bottom
-            anchors.leftMargin: Style.space(16)
-            anchors.rightMargin: Style.space(16)
-            anchors.topMargin: Style.space(8)
+            anchors.leftMargin: root.px(16)
+            anchors.rightMargin: root.px(16)
+            anchors.topMargin: root.px(8)
             height: 2
             color: root.phosphor
           }
@@ -754,11 +843,11 @@ Panel {
             anchors.left: parent.left
             anchors.top: rule.bottom
             anchors.bottom: footer.top
-            anchors.leftMargin: Style.space(16)
-            anchors.topMargin: Style.space(10)
-            anchors.bottomMargin: Style.space(10)
-            width: Style.space(300)
-            spacing: Style.space(2)
+            anchors.leftMargin: root.px(16)
+            anchors.topMargin: root.px(10)
+            anchors.bottomMargin: root.px(10)
+            width: root.px(300)
+            spacing: root.px(2)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: root.allStations.concat([{ key: "new", name: "+ NEW STATION", tag: "", isNew: true }])
@@ -774,34 +863,34 @@ Panel {
               required property int index
               readonly property bool current: index === root.station
               readonly property bool focused: index === root.cursor || rowMouse.containsMouse
-              width: list.width - Style.space(6)
-              height: Style.space(31)
+              width: list.width - root.px(6)
+              height: root.px(31)
               color: focused ? root.phosphor : "transparent"
 
               Text {
                 anchors.left: parent.left
-                anchors.leftMargin: Style.space(8)
+                anchors.leftMargin: root.px(8)
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - Style.space(64)
+                width: parent.width - root.px(64)
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: row.modelData.isNew ? row.modelData.name
                   : (row.current && root.wantPlaying ? "▶ " : "  ") + row.modelData.name
                 color: row.focused ? root.screen : row.modelData.isNew ? root.phosphorDim : root.phosphor
                 font.family: root.mono
-                font.pixelSize: Style.space(15)
+                font.pixelSize: root.px(15)
                 font.bold: row.current && !row.modelData.isNew
               }
 
               // Your stations show EDIT while highlighted; the streams their game.
               Text {
                 anchors.right: parent.right
-                anchors.rightMargin: Style.space(8)
+                anchors.rightMargin: root.px(8)
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.modelData.custom && row.focused ? "E EDIT" : row.modelData.tag
                 color: row.focused ? root.screen : root.phosphorDim
                 font.family: root.mono
-                font.pixelSize: Style.space(12)
+                font.pixelSize: root.px(12)
               }
 
               MouseArea {
@@ -813,7 +902,7 @@ Panel {
                 onEntered: root.cursor = row.index
                 onClicked: function(mouse) {
                   if (row.modelData.isNew) root.openEditor("")
-                  else if (mouse.button === Qt.RightButton || (mouse.x > width - Style.space(64) && row.modelData.custom)) {
+                  else if (mouse.button === Qt.RightButton || (mouse.x > width - root.px(64) && row.modelData.custom)) {
                     if (row.modelData.custom) root.openEditor(row.modelData.id)
                   }
                   else if (row.current && root.wantPlaying) root.stop()
@@ -828,7 +917,7 @@ Panel {
             visible: !root.editing && list.contentHeight > list.height
             anchors.right: list.right
             y: list.y + list.visibleArea.yPosition * list.height
-            width: Style.space(3)
+            width: root.px(3)
             height: list.visibleArea.heightRatio * list.height
             color: root.phosphorDim
           }
@@ -841,17 +930,17 @@ Panel {
             anchors.right: parent.right
             anchors.top: rule.bottom
             anchors.bottom: footer.top
-            anchors.leftMargin: Style.space(16)
-            anchors.rightMargin: Style.space(16)
-            anchors.topMargin: Style.space(12)
-            anchors.bottomMargin: Style.space(10)
+            anchors.leftMargin: root.px(16)
+            anchors.rightMargin: root.px(16)
+            anchors.topMargin: root.px(12)
+            anchors.bottomMargin: root.px(10)
 
             Rectangle {
               id: scopeFrame
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: parent.top
-              height: Style.space(140)
+              height: root.px(140)
               color: "transparent"
               border.color: root.phosphorDim
               border.width: 1
@@ -923,7 +1012,7 @@ Panel {
                 text: "NO SIGNAL"
                 color: root.phosphor
                 font.family: root.mono
-                font.pixelSize: Style.space(16)
+                font.pixelSize: root.px(16)
                 font.bold: true
                 style: Text.Outline
                 styleColor: root.screen
@@ -946,13 +1035,13 @@ Panel {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: scopeFrame.bottom
-              anchors.topMargin: Style.space(12)
+              anchors.topMargin: root.px(12)
               elide: Text.ElideRight
               textFormat: Text.PlainText
               text: root.current.name.toUpperCase()
               color: root.phosphor
               font.family: root.mono
-              font.pixelSize: Style.space(15)
+              font.pixelSize: root.px(15)
               font.bold: true
             }
 
@@ -961,12 +1050,12 @@ Panel {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: stationName.bottom
-              anchors.topMargin: Style.space(2)
+              anchors.topMargin: root.px(2)
               elide: Text.ElideRight
               text: root.current.game
               color: root.phosphorDim
               font.family: root.mono
-              font.pixelSize: Style.space(12)
+              font.pixelSize: root.px(12)
             }
 
             Text {
@@ -974,7 +1063,7 @@ Panel {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: gameName.bottom
-              anchors.topMargin: Style.space(8)
+              anchors.topMargin: root.px(8)
               wrapMode: Text.Wrap
               maximumLineCount: 2
               elide: Text.ElideRight
@@ -985,21 +1074,21 @@ Panel {
                 : "♪ " + (root.nowPlaying || "ON AIR")
               color: root.phosphor
               font.family: root.mono
-              font.pixelSize: Style.space(14)
+              font.pixelSize: root.px(14)
             }
 
             Column {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.bottom: parent.bottom
-              spacing: Style.space(2)
+              spacing: root.px(2)
               visible: recent.count > 0
 
               Text {
                 text: "RECENTLY PLAYED"
                 color: root.phosphorDim
                 font.family: root.mono
-                font.pixelSize: Style.space(11)
+                font.pixelSize: root.px(11)
                 font.letterSpacing: 1
               }
 
@@ -1015,7 +1104,7 @@ Panel {
                   text: modelData.tag + "  " + modelData.title
                   color: root.phosphorDim
                   font.family: root.mono
-                  font.pixelSize: Style.space(12)
+                  font.pixelSize: root.px(12)
                 }
               }
             }
@@ -1029,17 +1118,17 @@ Panel {
             anchors.right: parent.right
             anchors.top: rule.bottom
             anchors.bottom: footer.top
-            anchors.leftMargin: Style.space(16)
-            anchors.rightMargin: Style.space(16)
-            anchors.topMargin: Style.space(10)
-            anchors.bottomMargin: Style.space(10)
+            anchors.leftMargin: root.px(16)
+            anchors.rightMargin: root.px(16)
+            anchors.topMargin: root.px(10)
+            anchors.bottomMargin: root.px(10)
 
             Column {
               id: fields
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: parent.top
-              spacing: Style.space(6)
+              spacing: root.px(6)
 
               function input(key) {
                 var item = fieldRepeater.itemAt(key === "name" ? 0 : 1)
@@ -1058,7 +1147,7 @@ Panel {
                   required property var modelData
                   property alias input: entry
                   width: fields.width
-                  height: Style.space(30)
+                  height: root.px(30)
                   color: "transparent"
                   border.color: entry.activeFocus ? root.phosphor : root.phosphorFaint
                   border.width: 1
@@ -1066,27 +1155,27 @@ Panel {
                   Text {
                     id: fieldLabel
                     anchors.left: parent.left
-                    anchors.leftMargin: Style.space(8)
+                    anchors.leftMargin: root.px(8)
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Style.space(52)
+                    width: root.px(52)
                     text: field.modelData.label
                     color: root.phosphorDim
                     font.family: root.mono
-                    font.pixelSize: Style.space(12)
+                    font.pixelSize: root.px(12)
                   }
 
                   TextInput {
                     id: entry
                     anchors.left: fieldLabel.right
                     anchors.right: parent.right
-                    anchors.rightMargin: Style.space(8)
+                    anchors.rightMargin: root.px(8)
                     anchors.verticalCenter: parent.verticalCenter
                     clip: true
                     color: root.phosphor
                     selectionColor: root.phosphorDim
                     selectedTextColor: root.screen
                     font.family: root.mono
-                    font.pixelSize: Style.space(15)
+                    font.pixelSize: root.px(15)
                     maximumLength: field.modelData.max
                     onTextEdited: {
                       if (field.modelData.key === "name") root.draftName = text
@@ -1122,7 +1211,7 @@ Panel {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: fields.bottom
-              anchors.topMargin: Style.space(8)
+              anchors.topMargin: root.px(8)
               elide: Text.ElideRight
               textFormat: Text.PlainText
               text: root.confirmDelete ? "PRESS X AGAIN TO DELETE THIS STATION"
@@ -1132,7 +1221,7 @@ Panel {
                 : root.draftCount + " TICKED · " + root.shownLibrary.length + " OF " + root.library.length + " SHOWN"
               color: root.confirmDelete || root.editorNote !== "" ? root.phosphor : root.phosphorDim
               font.family: root.mono
-              font.pixelSize: Style.space(12)
+              font.pixelSize: root.px(12)
               font.bold: root.confirmDelete || root.editorNote !== ""
             }
 
@@ -1142,8 +1231,8 @@ Panel {
               anchors.right: parent.right
               anchors.top: tally.bottom
               anchors.bottom: buttons.top
-              anchors.topMargin: Style.space(6)
-              anchors.bottomMargin: Style.space(8)
+              anchors.topMargin: root.px(6)
+              anchors.bottomMargin: root.px(8)
               clip: true
               boundsBehavior: Flickable.StopAtBounds
               model: root.shownLibrary
@@ -1159,22 +1248,22 @@ Panel {
                 required property int index
                 readonly property bool picked: root.draftFiles[modelData.path] === true
                 readonly property bool focused: (index === root.pickCursor && root.editFocus === "list") || songMouse.containsMouse
-                width: songs.width - Style.space(6)
-                height: Style.space(24)
+                width: songs.width - root.px(6)
+                height: root.px(24)
                 color: focused ? root.phosphor : "transparent"
 
                 Text {
                   anchors.left: parent.left
                   anchors.right: parent.right
-                  anchors.leftMargin: Style.space(6)
-                  anchors.rightMargin: Style.space(6)
+                  anchors.leftMargin: root.px(6)
+                  anchors.rightMargin: root.px(6)
                   anchors.verticalCenter: parent.verticalCenter
                   elide: Text.ElideMiddle
                   textFormat: Text.PlainText
                   text: (song.picked ? "[■] " : "[ ] ") + song.modelData.label
                   color: song.focused ? root.screen : song.picked ? root.phosphor : root.phosphorDim
                   font.family: root.mono
-                  font.pixelSize: Style.space(13)
+                  font.pixelSize: root.px(13)
                 }
 
                 MouseArea {
@@ -1195,7 +1284,7 @@ Panel {
               visible: songs.contentHeight > songs.height
               anchors.right: songs.right
               y: songs.y + songs.visibleArea.yPosition * songs.height
-              width: Style.space(3)
+              width: root.px(3)
               height: songs.visibleArea.heightRatio * songs.height
               color: root.phosphorDim
             }
@@ -1204,15 +1293,15 @@ Panel {
               id: buttons
               anchors.right: parent.right
               anchors.bottom: parent.bottom
-              spacing: Style.space(10)
+              spacing: root.px(10)
 
               Repeater {
                 model: root.editId === "" ? ["SAVE", "CANCEL"] : ["SAVE", "CANCEL", "DELETE"]
                 Rectangle {
                   id: action
                   required property string modelData
-                  width: actionText.implicitWidth + Style.space(20)
-                  height: Style.space(24)
+                  width: actionText.implicitWidth + root.px(20)
+                  height: root.px(24)
                   color: actionMouse.containsMouse ? root.phosphor : "transparent"
                   border.color: root.phosphor
                   border.width: 1
@@ -1222,7 +1311,7 @@ Panel {
                     text: "[ " + action.modelData + " ]"
                     color: actionMouse.containsMouse ? root.screen : root.phosphor
                     font.family: root.mono
-                    font.pixelSize: Style.space(12)
+                    font.pixelSize: root.px(12)
                     font.bold: true
                   }
                   MouseArea {
@@ -1247,10 +1336,10 @@ Panel {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.leftMargin: Style.space(16)
-            anchors.rightMargin: Style.space(16)
-            anchors.bottomMargin: Style.space(12)
-            height: Style.space(26)
+            anchors.leftMargin: root.px(16)
+            anchors.rightMargin: root.px(16)
+            anchors.bottomMargin: root.px(12)
+            height: root.px(26)
             color: root.phosphorFaint
 
             Text {
@@ -1260,7 +1349,7 @@ Panel {
                 : "TYPE   ⏎ TO SONGS   TAB NEXT   ESC CANCEL"
               color: root.phosphor
               font.family: root.mono
-              font.pixelSize: Style.space(12)
+              font.pixelSize: root.px(12)
             }
           }
         }
@@ -1283,8 +1372,13 @@ Panel {
           onPaint: {
             var ctx = getContext("2d")
             ctx.clearRect(0, 0, width, height)
-            ctx.fillStyle = "rgba(0, 0, 0, 0.28)"
+            if (root.scanlines <= 0) return
+            ctx.fillStyle = "rgba(0, 0, 0, " + root.scanlines + ")"
             for (var y = 0; y < height; y += 3) ctx.fillRect(0, y, width, 1)
+          }
+          Connections {
+            target: root
+            function onScanlinesChanged() { parent.requestPaint() }
           }
         }
 
@@ -1295,7 +1389,8 @@ Panel {
           color: "transparent"
           border.color: root.phosphor
           border.width: 1
-          opacity: 0.35
+          opacity: root.glassEdge
+          visible: root.glassEdge > 0
         }
       }
     }

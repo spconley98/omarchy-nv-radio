@@ -30,7 +30,16 @@ Open the widget's settings from the bar, or add them to its entry in `~/.config/
 
 | Setting | Default | What it does |
 |---|---|---|
-| `phosphor` | `green` | Screen color: `green`, `amber` (New Vegas's own), `blue` or `white` |
+| `phosphor` | `green` | Screen color: `green`, `amber` (New Vegas's own), `blue`, `white`, `vault-tec`, `nuka-cola`, `quantum`, `radiation`, `lucky 38`, `omarchy theme` (follows your theme's accent) or `custom` |
+| `customColor` | `#41ff8c` | Hex color for the `custom` screen; the dimmer shades are made from it |
+| `scanlines` | `28` | Scanline darkness, 0–100 (0 turns them off) |
+| `glow` | `0` | Phosphor glow around text and lines, 0–100 |
+| `glassEdge` | `35` | Brightness of the screen's outline, 0–100 |
+| `flicker` | `false` | Faint CRT flicker while the tuner is open |
+| `tunerSize` | `normal` | `compact`, `normal` or `large` |
+| `font` | `System monospace` | `Monofonto` (the Fallout terminal font), `VT323`, `Share Tech Mono` or `Nimbus Mono`; falls back to monospace when not installed |
+| `barIcon` | `radio` | `radio`, `tower`, `handheld`, `radioactive`, `nuke` or `music` |
+| `iconColored` | `false` | Light the bar icon in the screen color while playing |
 | `tuningStatic` | `true` | Static between stations |
 | `autoplay` | `false` | Start playing when the desktop starts |
 | `startStation` | `Last played` | Station to start on |
