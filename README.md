@@ -2,7 +2,7 @@
 
 An [Omarchy](https://omarchy.org) bar widget that plays Fallout radio stations while you work, with a green-phosphor terminal tuner for picking them. All ten streams from the fan-run [fallout.fm](https://fallout.fm) are on it.
 
-![Tuning fallout.fm stations, then building a station from your own music](demo.gif)
+![The tuner playing Galaxy News Radio with its scope moving to the music, tuning to Diamond City Radio, then trying the screen colors](demo.gif)
 
 - **Click** to open the tuner: click a station to play it, or click the one playing to stop it
 - **Middle-click** to play or stop without opening it
@@ -11,6 +11,8 @@ An [Omarchy](https://omarchy.org) bar widget that plays Fallout radio stations w
 - **Hover** to see the station, the song on air and the volume
 
 In the tuner, `↑`/`↓` pick a station, `Enter` or `Space` plays or stops it, `←`/`→` change the volume and `Esc` closes it. The icon is dimmed while the radio is off, and a short burst of static plays as you change stations.
+
+The scope follows the music: the trace swells with the loudness, packs tighter when the song is bright, and spikes on the beat. mpv measures the sound only while the tuner is open, so a closed tuner costs nothing.
 
 If a stream drops, or the network goes away while the computer sleeps, the tuner shows NO SIGNAL and keeps trying to reconnect on its own. The radio also works with your media keys and Omarchy's media controls through mpv's MPRIS script, which Omarchy installs with mpv.
 
@@ -25,6 +27,8 @@ Build a station from your own music and it sits in the tuner below the fallout.f
 MP3, Ogg, Opus, FLAC, M4A, AAC and WAV files all work. Your stations are saved with the rest of the radio's state.
 
 ## Settings
+
+![The tuner in amber, Vault-Tec, Nuka-Cola, Quantum, Lucky 38 and Omarchy theme colors](palettes.png)
 
 Open the widget's settings from the bar, or add them to its entry in `~/.config/omarchy/shell.json`:
 
