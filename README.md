@@ -10,7 +10,7 @@ An [Omarchy](https://omarchy.org) bar widget that plays Fallout radio stations w
 - **Scroll** to change the volume
 - **Hover** to see the station, the song on air and the volume
 
-In the tuner, `↑`/`↓` pick a station, `Enter` or `Space` plays or stops it, `←`/`→` change the volume and `Esc` closes it. The icon is dimmed while the radio is off, and a short burst of static plays as you change stations.
+In the tuner, `↑`/`↓` pick a station, `Enter` or `Space` plays or stops it, `←`/`→` change the volume, `C` changes the screen color (`Shift+C` goes back) and `Esc` closes it. The icon is dimmed while the radio is off, and a short burst of static plays as you change stations.
 
 The scope follows the music: the trace swells with the loudness, packs tighter when the song is bright, and spikes on the beat. mpv measures the sound only while the tuner is open, so a closed tuner costs nothing.
 
@@ -30,7 +30,17 @@ MP3, Ogg, Opus, FLAC, M4A, AAC and WAV files all work. Your stations are saved w
 
 ![The tuner in amber, Vault-Tec, Nuka-Cola, Quantum, Lucky 38 and Omarchy theme colors](palettes.png)
 
-Open the widget's settings from the bar, or add them to its entry in `~/.config/omarchy/shell.json`:
+The quickest way to change the screen color is in the tuner: press `C`, or click the small square next to VOL (right-click goes back). The color changes at once and is saved for next time.
+
+Every setting can also be changed from a terminal, and takes effect right away:
+
+```bash
+omarchy bar set io.github.spconley98.nv-radio phosphor "nuka-cola"
+omarchy bar set io.github.spconley98.nv-radio glow 40 --json
+omarchy bar set io.github.spconley98.nv-radio tunerSize large
+```
+
+Or add them to the widget's entry in `~/.config/omarchy/shell.json`, like `{ "id": "io.github.spconley98.nv-radio", "phosphor": "amber", "glow": 40 }`. A custom color takes two settings: `phosphor` set to `custom` and `customColor` set to a hex like `#ff8800`.
 
 | Setting | Default | What it does |
 |---|---|---|

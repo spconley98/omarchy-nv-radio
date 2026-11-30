@@ -94,8 +94,52 @@ Panel {
     return { hi: c, mid: shade(0.6), lo: shade(0.29), bg: shade(0.08) }
   }
   readonly property string customColor: String(root.setting("customColor", "#41ff8c") || "").trim()
+  // The screen colors the tuner's C key and header swatch step through. A
+  // custom hex stays a settings-only choice.
+  readonly property var paletteCycle: ["green", "amber", "blue", "white", "vault-tec", "nuka-cola",
+    "quantum", "radiation", "lucky 38", "omarchy theme"]
+  // A color picked in the tuner shows at once; it's saved to the widget's
+  // `phosphor` setting a moment later, and this clears when that lands.
+  property string pickedPalette: ""
+  readonly property string paletteName: root.pickedPalette !== "" ? root.pickedPalette : root.setting("phosphor", "green")
+  onSettingsChanged: if (root.pickedPalette !== "" && root.setting("phosphor", "green") === root.pickedPalette) root.pickedPalette = ""
+
+  function cyclePalette(direction) {
+    var list = root.paletteCycle
+    var i = list.indexOf(root.paletteName)
+    var next = i < 0 ? list[0] : list[(i + direction + list.length) % list.length]
+    root.pickedPalette = next
+    root.flash("SCREEN · " + next.toUpperCase())
+    saveColor.restart()
+  }
+
+  // Quick presses settle before anything is written.
+  Timer {
+    id: saveColor
+    interval: 700
+    onTriggered: {
+      if (root.pickedPalette === "") return
+      if (colorWriter.running) { restart(); return }
+      colorWriter.command = ["omarchy-bar", "set", root.moduleName, "phosphor", root.pickedPalette]
+      colorWriter.running = true
+    }
+  }
+  Process { id: colorWriter }
+
+  // A short message in the footer, in place of the key hints.
+  property string flashText: ""
+  function flash(text) {
+    root.flashText = text
+    flashTimer.restart()
+  }
+  Timer {
+    id: flashTimer
+    interval: 1600
+    onTriggered: root.flashText = ""
+  }
+
   readonly property var screenColors: {
-    var pick = root.setting("phosphor", "green")
+    var pick = root.paletteName
     if (pick === "omarchy theme") return root.derivePalette(Commons.Color.accent)
     if (pick === "custom") {
       var hex = root.customColor.charAt(0) === "#" ? root.customColor : "#" + root.customColor
@@ -751,6 +795,7 @@ Panel {
           var row = root.allStations[root.cursor]
           if (t === "e" && row && row.custom) root.openEditor(row.id)
           else if (t === "n") root.openEditor("")
+          else if (t === "c") root.cyclePalette(text === "C" || (modifiers & Qt.ShiftModifier) ? -1 : 1)
         }
       }
 
@@ -838,6 +883,25 @@ Panel {
             anchors.verticalCenter: title.verticalCenter
             anchors.rightMargin: root.px(22)
             spacing: root.px(14)
+
+            // The screen color: click for the next one, right-click for the last.
+            Rectangle {
+              anchors.verticalCenter: parent.verticalCenter
+              width: root.px(14)
+              height: root.px(14)
+              color: swatchMouse.containsMouse ? root.phosphor : root.phosphorDim
+              border.color: root.phosphor
+              border.width: 1
+              MouseArea {
+                id: swatchMouse
+                anchors.fill: parent
+                anchors.margins: -root.px(4)
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onClicked: function(mouse) { root.cyclePalette(mouse.button === Qt.RightButton ? -1 : 1) }
+              }
+            }
 
             Row {
               anchors.verticalCenter: parent.verticalCenter
@@ -1406,7 +1470,8 @@ Panel {
 
             Text {
               anchors.centerIn: parent
-              text: !root.editing ? "↑↓ SELECT   ⏎ PLAY/STOP   ←→ VOL   N NEW   ESC CLOSE"
+              text: root.flashText !== "" ? root.flashText
+                : !root.editing ? "↑↓ SELECT   ⏎ PLAY/STOP   ←→ VOL   N NEW   C COLOR   ESC CLOSE"
                 : root.editFocus === "list" ? "␣ TICK   A ALL   / FIND   N NAME   S SAVE   ESC CANCEL"
                 : "TYPE   ⏎ TO SONGS   TAB NEXT   ESC CANCEL"
               color: root.phosphor
