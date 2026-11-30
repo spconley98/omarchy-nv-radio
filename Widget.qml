@@ -153,6 +153,49 @@ Panel {
   onOpenedChanged: {
     cursor = station
     root.closeEditor()
+    root.syncScope()
+  }
+
+  // ---------------------------------------------------------- live scope
+  // While the tuner is open, mpv measures the music it's playing (loudness,
+  // peaks and how bright it sounds) about twenty times a second and pushes
+  // the numbers over its socket. The filter comes out of mpv's chain as soon
+  // as the tuner closes, so a closed tuner costs nothing. mpv swaps its own
+  // filters in place, so neither change interrupts the sound.
+  readonly property string scopeFilter: "@nvviz:lavfi=[asetnsamples=n=2048:p=0,"
+    + "astats=metadata=1:reset=1:measure_overall=RMS_level+Peak_level:measure_perchannel=Zero_crossings_rate]"
+  property bool scopeOn: false
+  property real audioLevel: 0     // loudness, 0–1
+  property real audioPeak: 0      // loudest moment in the window, 0–1
+  property real audioBright: 0    // treble-heavy vs bass-heavy, 0–1
+
+  function syncScope() {
+    var want = root.opened && player.running && ipc.connected
+    if (want === root.scopeOn) return
+    root.scopeOn = want
+    if (want) {
+      root.send([["af", "add", root.scopeFilter], ["observe_property", 3, "af-metadata/nvviz"]])
+    } else {
+      // A closed socket means mpv is gone and its filter with it.
+      if (ipc.connected) root.send([["unobserve_property", 3], ["af", "remove", "@nvviz"]])
+      root.audioLevel = 0
+      root.audioPeak = 0
+      root.audioBright = 0
+    }
+  }
+
+  function readScope(data) {
+    if (!data || typeof data !== "object") return
+    function db(key, floor) {
+      var v = parseFloat(data[key])
+      return isFinite(v) ? Math.max(floor, Math.min(0, v)) : floor
+    }
+    var rms = db("lavfi.astats.Overall.RMS_level", -60)
+    var peak = db("lavfi.astats.Overall.Peak_level", -60)
+    var zcr = parseFloat(data["lavfi.astats.1.Zero_crossings_rate"])
+    root.audioLevel = Math.max(0, Math.min(1, (rms + 42) / 36))
+    root.audioPeak = Math.max(0, Math.min(1, (peak + 30) / 30))
+    root.audioBright = isFinite(zcr) ? Math.max(0, Math.min(1, zcr / 0.15)) : 0
   }
 
   // ------------------------------------------------------ station editor
@@ -506,6 +549,7 @@ Panel {
         root.send(["observe_property", 1, "media-title"])
         root.send(["observe_property", 2, "core-idle"])
       }
+      root.syncScope()
     }
     parser: SplitParser {
       onRead: function(line) {
@@ -520,6 +564,8 @@ Panel {
           root.remember(root.nowPlaying)
         } else if (msg.name === "core-idle") {
           root.buffering = msg.data === true
+        } else if (msg.name === "af-metadata/nvviz") {
+          root.readScope(msg.data)
         }
       }
     }
@@ -971,6 +1017,14 @@ Panel {
                 anchors.fill: parent
                 property real phase: 0
                 property color ink: root.phosphor
+                // What's drawn eases toward mpv's numbers each frame: quick to
+                // rise on a beat, slower to fall, like a real meter.
+                property real level: 0
+                property real peak: 0
+                property real bright: 0
+                function ease(current, target) {
+                  return current + (target - current) * (target > current ? 0.55 : 0.18)
+                }
                 onPhaseChanged: requestPaint()
                 onInkChanged: requestPaint()
                 Component.onCompleted: requestPaint()
@@ -989,15 +1043,23 @@ Panel {
                   ctx.shadowBlur = 6
                   ctx.beginPath()
                   var mid = height / 2
-                  // Tuning: jagged noise. Live: a layered wave. Off: flat.
+                  // Tuning: jagged noise. Live: a layered wave that swells with
+                  // the music, packs tighter when it's bright, and spikes on
+                  // its peaks. Off: flat.
                   var tuning = root.wantPlaying && !root.live && !root.noSignal
-                  var amp = root.live ? height * 0.32 * (0.35 + root.volume / 150) : 0
+                  level = ease(level, root.live ? root.audioLevel : 0)
+                  peak = ease(peak, root.live ? root.audioPeak : 0)
+                  bright = ease(bright, root.audioBright)
+                  var amp = height * 0.46 * level * (0.35 + root.volume / 150)
+                  var spike = height * 0.22 * Math.max(0, peak - level) * (0.35 + root.volume / 150)
+                  var f1 = 2 + bright * 3, f2 = 5 + bright * 8, f3 = 11 + bright * 16
                   for (var x = 0; x <= width; x += 2) {
                     var t = x / width
                     var y = mid
-                      + amp * 0.6 * Math.sin(t * 6.3 * 3 + phase)
-                      + amp * 0.3 * Math.sin(t * 6.3 * 7 - phase * 1.7)
-                      + amp * 0.15 * Math.sin(t * 6.3 * 13 + phase * 2.3)
+                      + amp * 0.6 * Math.sin(t * 6.3 * f1 + phase)
+                      + amp * 0.3 * Math.sin(t * 6.3 * f2 - phase * 1.7)
+                      + amp * 0.15 * Math.sin(t * 6.3 * f3 + phase * 2.3)
+                      + spike * Math.sin(t * 6.3 * f3 * 2.1 + phase * 4.1)
                     if (tuning) y += (Math.random() - 0.5) * height * 0.35
                     if (x === 0) ctx.moveTo(x, y)
                     else ctx.lineTo(x, y)
