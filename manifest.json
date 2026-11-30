@@ -5,7 +5,7 @@
   "version": "1.6.0",
   "author": "spconley98",
   "license": "MIT",
-  "description": "Fallout radio in the bar: Radio New Vegas, Galaxy News Radio, Diamond City Radio, Appalachia Radio and six more fallout.fm stations on a green-screen tuner, plus stations you build from your own music",
+  "description": "Fallout radio in the bar: Radio New Vegas, Galaxy News Radio, Diamond City Radio, Appalachia Radio and six more fallout.fm stations on a CRT tuner whose scope moves to the music, with ten screen colors, CRT effects and stations you build from your own music",
   "kinds": [
     "bar-widget"
   ],
