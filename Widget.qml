@@ -267,11 +267,25 @@ Panel {
   }
   onShownLibraryChanged: pickCursor = Math.min(pickCursor, Math.max(0, shownLibrary.length - 1))
 
+  readonly property int scanLimit: 10000
+
   Process {
     id: scanner
-    command: ["find", "-L", root.musicDir, "-type", "f", "(",
-      "-iname", "*.mp3", "-o", "-iname", "*.ogg", "-o", "-iname", "*.opus", "-o", "-iname", "*.oga",
-      "-o", "-iname", "*.flac", "-o", "-iname", "*.m4a", "-o", "-iname", "*.aac", "-o", "-iname", "*.wav", ")"]
+    // Do not follow symlinks. Stop and reap find when the limit is reached,
+    // even if there are no more matching files to trigger a closed pipe.
+    command: ["bash", "-c", [
+      "exec 3< <(exec find -P \"$1\" -type f \\( -iname '*.mp3' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.oga' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.wav' \\) -print0)",
+      "finder=$!",
+      "cleanup() { kill \"$finder\" 2>/dev/null || :; wait \"$finder\" 2>/dev/null || :; }",
+      "trap cleanup EXIT",
+      "trap 'exit 143' TERM",
+      "trap 'exit 130' INT",
+      "count=0",
+      "while (( count < $2 )) && IFS= read -r -d '' path <&3; do",
+      "  printf '%s\\0' \"$path\" || exit 1",
+      "  count=$((count + 1))",
+      "done"
+    ].join("\n"), "nv-radio-scan", root.musicDir.replace(/\/+$/, "") || "/", String(root.scanLimit)]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyLibrary(text)
@@ -282,12 +296,12 @@ Panel {
   function applyLibrary(output) {
     var prefix = root.musicDir.replace(/\/+$/, "") + "/"
     var seen = {}
-    var songs = String(output || "").split("\n").filter(function(p) {
-      if (p === "" || p.charAt(0) !== "/" || seen[p]) return false
+    var songs = String(output || "").split("\u0000").filter(function(p) {
+      if (p.indexOf(prefix) !== 0 || seen[p]) return false
       seen[p] = true
       return true
-    }).slice(0, 10000).map(function(p) {
-      var label = p.indexOf(prefix) === 0 ? p.slice(prefix.length) : p
+    }).slice(0, root.scanLimit).map(function(p) {
+      var label = p.slice(prefix.length)
       return { path: p, label: root.cleanTitle(label.replace(/\.[^./]+$/, "")) }
     })
     songs.sort(function(a, b) { return a.label.localeCompare(b.label) })
