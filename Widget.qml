@@ -255,6 +255,7 @@ Panel {
   property int draftCount: 0
   property var library: []            // [{ path, label }] under musicDir
   property bool scanning: false
+  property string scanNote: ""
   property string libraryFilter: ""
   property int pickCursor: 0
   property string editFocus: "name"   // name | filter | list
@@ -268,35 +269,52 @@ Panel {
   onShownLibraryChanged: pickCursor = Math.min(pickCursor, Math.max(0, shownLibrary.length - 1))
 
   readonly property int scanLimit: 10000
+  readonly property int scanByteLimit: 2 * 1024 * 1024
 
   Process {
     id: scanner
-    // Do not follow symlinks. Stop and reap find when the limit is reached,
-    // even if there are no more matching files to trigger a closed pipe.
-    command: ["bash", "-c", [
-      "exec 3< <(exec find -P \"$1\" -type f \\( -iname '*.mp3' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.oga' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.wav' \\) -print0)",
+    // GNU timeout supervises the whole process group, even before the first
+    // match. Count path bytes before printing complete NUL-delimited records.
+    command: ["bash", "-c", "timeout --kill-after=1s 5s bash -c \"$@\"", "nv-radio-scan-timeout", [
+      "export LC_ALL=C",
+      "[[ -d \"$1\" && ! -L \"$1\" ]] || exit 66",
+      "exec 3< <(exec find -P \"$1\" -type f \\( -iname '*.mp3' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.oga' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.wav' \\) -print0 2>/dev/null)",
       "finder=$!",
-      "cleanup() { kill \"$finder\" 2>/dev/null || :; wait \"$finder\" 2>/dev/null || :; }",
+      "cleanup() { [[ -n \"$finder\" ]] || return 0; kill \"$finder\" 2>/dev/null || :; wait \"$finder\" 2>/dev/null || :; }",
       "trap cleanup EXIT",
       "trap 'exit 143' TERM",
       "trap 'exit 130' INT",
-      "count=0",
-      "while (( count < $2 )) && IFS= read -r -d '' path <&3; do",
+      "count=0; bytes=0",
+      "while IFS= read -r -d '' path <&3; do",
+      "  next=$((bytes + ${#path} + 1))",
+      "  if (( next > $3 )); then exit 75; fi",
       "  printf '%s\\0' \"$path\" || exit 1",
-      "  count=$((count + 1))",
-      "done"
-    ].join("\n"), "nv-radio-scan", root.musicDir.replace(/\/+$/, "") || "/", String(root.scanLimit)]
+      "  bytes=$next; count=$((count + 1))",
+      "  if (( count >= $2 )); then exit 75; fi",
+      "done",
+      "result=0; if (( BASH_VERSINFO[0] >= 4 )); then wait \"$finder\"; result=$?; fi",
+      "finder=; exit \"$result\""
+    ].join("\n"), "nv-radio-scan", root.musicDir.replace(/\/+$/, "") || "/", String(root.scanLimit), String(root.scanByteLimit)]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.applyLibrary(text)
+      onStreamFinished: if (root.editing) root.applyLibrary(text)
     }
-    onExited: root.scanning = false
+    onExited: function(code, status) {
+      root.scanning = false
+      if (!root.editing) return
+      if (code === 75 || code === 124 || code === 137 || status !== 0)
+        root.scanNote = "SCAN LIMIT REACHED · RESULTS MAY BE PARTIAL"
+      else if (code !== 0)
+        root.scanNote = "SCAN COULD NOT FINISH · CHECK MUSIC FOLDER"
+    }
   }
 
   function applyLibrary(output) {
     var prefix = root.musicDir.replace(/\/+$/, "") + "/"
     var seen = {}
-    var songs = String(output || "").split("\u0000").filter(function(p) {
+    var records = String(output || "").split("\u0000")
+    records.pop() // Ignore anything after the final delimiter on a stopped scan.
+    var songs = records.filter(function(p) {
       if (p.indexOf(prefix) !== 0 || seen[p]) return false
       seen[p] = true
       return true
@@ -322,15 +340,17 @@ Panel {
     root.editorNote = ""
     root.editFocus = found ? "list" : "name"
     root.library = []
-    root.scanning = true
-    scanner.running = false
-    scanner.running = true
+    root.scanNote = ""
     root.editing = true
+    root.scanning = true
+    if (!scanner.running) scanner.running = true
   }
 
   function closeEditor() {
     root.editing = false
-    scanner.running = false
+    // The current scan already has a short deadline. Let it drain without
+    // accepting output while closed, or reuse it if the editor is reopened.
+    root.scanning = false
     root.library = []
   }
 
@@ -357,6 +377,10 @@ Panel {
   }
 
   function saveEditor() {
+    if (!root.stateWritable) {
+      root.editorNote = "SAVED SETTINGS UNAVAILABLE · ORIGINAL FILE LEFT UNCHANGED"
+      return
+    }
     var files = Object.keys(root.draftFiles)
     if (files.length === 0) {
       root.editorNote = "TICK AT LEAST ONE SONG"
@@ -372,6 +396,11 @@ Panel {
     } else {
       list = list.map(function(c) { return c.id === id ? { id: id, name: name, files: files } : c })
     }
+    if (list.length > root.stateStationLimit || root.countStateTracks(list) > root.stateTrackLimit
+        || root.utf8Length(root.stateJson(list, "custom:" + id)) + 16 > root.stateByteLimit) {
+      root.editorNote = "SAVED STATION LIMIT REACHED · REMOVE SOME TRACKS OR STATIONS"
+      return
+    }
     root.customStations = list
     root.restoreStation(currentKey)
     root.closeEditor()
@@ -380,6 +409,10 @@ Panel {
 
   function deleteEdited() {
     if (root.editId === "") return
+    if (!root.stateWritable) {
+      root.editorNote = "SAVED SETTINGS UNAVAILABLE · ORIGINAL FILE LEFT UNCHANGED"
+      return
+    }
     if (!root.confirmDelete) {
       root.confirmDelete = true
       return
@@ -648,30 +681,106 @@ Panel {
   }
 
   // ---------------------------------------------------------- remembered
-  FileView {
-    id: stateFile
-    path: Quickshell.env("HOME") + "/.local/state/omarchy/nv-radio.json"
-    printErrors: false
-    onLoaded: {
-      try {
-        var s = JSON.parse(text())
-        if (Array.isArray(s.custom)) {
-          root.customStations = s.custom.filter(function(c) {
-            return c && typeof c.id === "string" && /^[a-z0-9]{1,32}$/.test(c.id)
-              && typeof c.name === "string" && Array.isArray(c.files)
-          }).map(function(c) {
-            return { id: c.id, name: root.cleanTitle(c.name).slice(0, 40) || "My Station",
-              files: c.files.filter(function(f) { return typeof f === "string" && f.charAt(0) === "/" }) }
-          }).filter(function(c) { return c.files.length > 0 })
-        }
-        var byKey = typeof s.stationKey === "string" ? root.indexOfKey(s.stationKey) : -1
-        if (byKey >= 0) root.station = byKey
-        else if (Number.isInteger(s.station) && s.station >= 0 && s.station < root.stations.length) root.station = s.station
-        if (Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100) root.volume = s.volume
-      } catch (e) {}
+  readonly property string stateHome: Quickshell.env("HOME") || ""
+  readonly property string statePath: root.stateHome === "" ? "" : root.stateHome + "/.local/state/omarchy/nv-radio.json"
+  readonly property int stateByteLimit: 4 * 1024 * 1024
+  readonly property int stateStationLimit: 64
+  readonly property int stateTrackLimit: 10000
+  property bool stateWritable: false
+
+  // Read at most limit+1 bytes outside the shell UI. The extra byte lets us
+  // reject oversize files instead of parsing a prefix as if it were complete.
+  Process {
+    id: stateReader
+    property string payload: ""
+    command: ["bash", "-c", "timeout --kill-after=1s 2s bash -c \"$@\"",
+      "nv-radio-state-timeout", [
+        "if [[ -z \"$1\" || ( ! -e \"$1\" && ! -L \"$1\" ) ]]; then exit 66; fi",
+        "[[ -f \"$1\" && ! -L \"$1\" ]] || exit 65",
+        "exec head -c \"$2\" -- \"$1\""
+      ].join("\n"), "nv-radio-state", root.statePath, String(root.stateByteLimit + 1)]
+    running: true
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: stateReader.payload = data.byteLength <= root.stateByteLimit ? text : ""
+    }
+    onExited: function(code, status) {
+      if (status === 0 && code === 66)
+        root.stateWritable = root.statePath !== ""
+      else if (status === 0 && code === 0 && payload !== "")
+        root.stateWritable = root.restoreRemembered(payload)
+      payload = ""
+      if (!root.stateWritable && root.statePath !== "")
+        console.warn("Fallout Radio: saved state could not be read safely; leaving it unchanged.")
       root.startUp()
     }
-    onLoadFailed: root.startUp()
+  }
+
+  // Keep FileView only as the atomic writer. Never load through it.
+  FileView {
+    id: stateFile
+    preload: false
+    path: root.statePath
+    printErrors: false
+  }
+
+  function restoreRemembered(payload) {
+    try {
+      var s = JSON.parse(payload)
+      if (!s || typeof s !== "object" || Array.isArray(s)) return false
+      var list = []
+      var ids = Object.create(null)
+      var remaining = root.stateTrackLimit
+      var trimmed = false
+      if (Array.isArray(s.custom)) {
+        for (var i = 0; i < s.custom.length; i++) {
+          if (list.length >= root.stateStationLimit || remaining <= 0) { trimmed = true; break }
+          var c = s.custom[i]
+          if (!c || typeof c.id !== "string" || !/^[a-z0-9]{1,32}$/.test(c.id)
+              || ids[c.id] || typeof c.name !== "string" || !Array.isArray(c.files)) continue
+          var files = []
+          for (var j = 0; j < c.files.length; j++) {
+            if (remaining <= 0) { trimmed = true; break }
+            var f = c.files[j]
+            if (typeof f !== "string" || f.charAt(0) !== "/" || f.indexOf("\u0000") !== -1) continue
+            files.push(f)
+            remaining--
+          }
+          if (files.length === 0) continue
+          ids[c.id] = true
+          list.push({ id: c.id, name: root.cleanTitle(c.name).slice(0, 40) || "My Station", files: files })
+        }
+      }
+      root.customStations = list
+      var byKey = typeof s.stationKey === "string" ? root.indexOfKey(s.stationKey) : -1
+      if (byKey >= 0) root.station = byKey
+      else if (Number.isInteger(s.station) && s.station >= 0 && s.station < root.stations.length) root.station = s.station
+      if (Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100) root.volume = s.volume
+      // Don't silently overwrite an older library after a partial restore.
+      return !trimmed
+    } catch (e) { return false }
+  }
+
+  function countStateTracks(list) {
+    return list.reduce(function(total, c) { return total + c.files.length }, 0)
+  }
+
+  function utf8Length(value) {
+    var bytes = 0
+    for (var i = 0; i < value.length; i++) {
+      var c = value.charCodeAt(i)
+      if (c < 0x80) bytes++
+      else if (c < 0x800) bytes += 2
+      else if (c >= 0xd800 && c <= 0xdbff && value.charCodeAt(i + 1) >= 0xdc00
+               && value.charCodeAt(i + 1) <= 0xdfff) { bytes += 4; i++ }
+      else bytes += 3
+    }
+    return bytes
+  }
+
+  function stateJson(list, stationKey) {
+    return JSON.stringify({ station: root.station, stationKey: stationKey,
+      volume: root.volume, custom: list }, null, 2)
   }
 
   // Applies the start-up settings once, after the remembered state is in.
@@ -688,8 +797,9 @@ Panel {
   }
 
   function saveState() {
-    stateFile.setText(JSON.stringify({ station: root.station, stationKey: root.current.key,
-      volume: root.volume, custom: root.customStations }, null, 2))
+    if (!root.stateWritable) return
+    var payload = root.stateJson(root.customStations, root.current.key)
+    if (root.utf8Length(payload) <= root.stateByteLimit) stateFile.setText(payload)
   }
 
   // ----------------------------------------------------------------- bar
@@ -1382,6 +1492,7 @@ Panel {
               text: root.confirmDelete ? "PRESS X AGAIN TO DELETE THIS STATION"
                 : root.editorNote !== "" ? root.editorNote
                 : root.scanning && root.library.length === 0 ? "SCANNING " + root.musicDir + "…"
+                : root.scanNote !== "" ? root.scanNote
                 : root.library.length === 0 ? "NO MUSIC FOUND IN " + root.musicDir
                 : root.draftCount + " TICKED · " + root.shownLibrary.length + " OF " + root.library.length + " SHOWN"
               color: root.confirmDelete || root.editorNote !== "" ? root.phosphor : root.phosphorDim
