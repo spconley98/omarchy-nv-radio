@@ -267,36 +267,83 @@ Panel {
   }
   onShownLibraryChanged: pickCursor = Math.min(pickCursor, Math.max(0, shownLibrary.length - 1))
 
-  readonly property int scanLimit: 10000
+  // Limits on the music-folder scan, so a huge, deep or slow folder tree
+  // can never stall the tuner or fill the shell's memory.
+  readonly property int scanLimit: 10000          // songs listed
+  readonly property int scanSeconds: 20           // wall-clock time
+  readonly property int scanDepth: 16             // folder levels below musicDir
+  readonly property int scanMaxBytes: 4194304     // 4 MiB of collected paths
+  readonly property int pathMaxBytes: 4096        // one path
 
   Process {
     id: scanner
-    // Do not follow symlinks. Stop and reap find when the limit is reached,
-    // even if there are no more matching files to trigger a closed pipe.
+    // find does not follow symlinks (-P), stays on one filesystem (-xdev),
+    // goes at most scanDepth levels deep and is killed after scanSeconds.
+    // The loop stops at scanLimit songs or scanMaxBytes of output, whichever
+    // comes first, then kills and reaps find.
     command: ["bash", "-c", [
-      "exec 3< <(exec find -P \"$1\" -type f \\( -iname '*.mp3' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.oga' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.wav' \\) -print0)",
+      "export LC_ALL=C",
+      "exec 3< <(exec timeout -k 2 \"$3\" find -P \"$1\" -xdev -maxdepth \"$4\" -type f \\( -iname '*.mp3' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.oga' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.wav' \\) -print0)",
       "finder=$!",
       "cleanup() { kill \"$finder\" 2>/dev/null || :; wait \"$finder\" 2>/dev/null || :; }",
       "trap cleanup EXIT",
       "trap 'exit 143' TERM",
       "trap 'exit 130' INT",
       "count=0",
+      "bytes=0",
+      "hit=0",
       "while (( count < $2 )) && IFS= read -r -d '' path <&3; do",
+      "  len=${#path}",
+      "  (( len > $6 )) && continue",
+      "  if (( bytes + len + 1 > $5 )); then hit=1; break; fi",
       "  printf '%s\\0' \"$path\" || exit 1",
+      "  bytes=$((bytes + len + 1))",
       "  count=$((count + 1))",
-      "done"
-    ].join("\n"), "nv-radio-scan", root.musicDir.replace(/\/+$/, "") || "/", String(root.scanLimit)]
+      "done",
+      // Exit 3 tells the editor the list was cut short by a limit.
+      "(( count >= $2 )) && hit=1",
+      "(( hit )) && exit 3",
+      // find was stopped by its time limit (SECONDS counts since bash started).
+      "(( SECONDS >= $3 )) && exit 3",
+      "exit 0"
+    ].join("\n"), "nv-radio-scan", root.musicDir.replace(/\/+$/, "") || "/", String(root.scanLimit),
+      String(root.scanSeconds), String(root.scanDepth), String(root.scanMaxBytes), String(root.pathMaxBytes)]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.applyLibrary(text)
+      // Results from a scan the editor already replaced are dropped.
+      onStreamFinished: if (root.scanToken === root.scanRequest) root.applyLibrary(text)
     }
-    onExited: root.scanning = false
+    onStarted: {
+      root.scanToken = root.scanRequest
+      root.scanCut = false
+      root.scanning = true
+      scanWatchdog.restart()
+    }
+    onExited: function(exitCode) {
+      scanWatchdog.stop()
+      root.scanning = false
+      if (exitCode === 3 && root.scanToken === root.scanRequest) root.scanCut = true
+    }
+  }
+  property int scanRequest: 0   // bumped each time the editor asks for a scan
+  property int scanToken: -1    // the request the running scan belongs to
+  property bool scanCut: false  // the last scan stopped at a limit
+
+  // Backstop in case the scan process itself hangs past its own time limit:
+  // force-kill it (find is under timeout, so it ends on its own).
+  Timer {
+    id: scanWatchdog
+    interval: (root.scanSeconds + 5) * 1000
+    onTriggered: if (scanner.running) {
+      root.scanCut = true
+      scanner.signal(9)
+    }
   }
 
   function applyLibrary(output) {
     var prefix = root.musicDir.replace(/\/+$/, "") + "/"
     var seen = {}
-    var songs = String(output || "").split("\u0000").filter(function(p) {
+    var songs = String(output || "").slice(0, root.scanMaxBytes).split("\u0000").filter(function(p) {
       if (p.indexOf(prefix) !== 0 || seen[p]) return false
       seen[p] = true
       return true
@@ -323,6 +370,7 @@ Panel {
     root.editFocus = found ? "list" : "name"
     root.library = []
     root.scanning = true
+    root.scanRequest++
     scanner.running = false
     scanner.running = true
     root.editing = true
@@ -357,7 +405,13 @@ Panel {
   }
 
   function saveEditor() {
-    var files = Object.keys(root.draftFiles)
+    var files = Object.keys(root.draftFiles).filter(function(f) {
+      return f.charAt(0) === "/" && root.utf8Bytes(f) <= root.pathMaxBytes
+    })
+    if (files.length > root.scanLimit) {
+      root.editorNote = "UP TO " + root.scanLimit + " SONGS PER STATION"
+      return
+    }
     if (files.length === 0) {
       root.editorNote = "TICK AT LEAST ONE SONG"
       return
@@ -367,10 +421,20 @@ Panel {
     var list = root.customStations.slice()
     var id = root.editId
     if (id === "") {
+      if (list.length >= root.maxCustomStations) {
+        root.editorNote = "STATION LIMIT REACHED (" + root.maxCustomStations + ")"
+        return
+      }
       id = Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36)
       list.push({ id: id, name: name, files: files })
     } else {
       list = list.map(function(c) { return c.id === id ? { id: id, name: name, files: files } : c })
+    }
+    var total = 0
+    list.forEach(function(c) { total += c.files.length })
+    if (total > root.maxTracksTotal || root.utf8Bytes(root.stateText(list)) > root.stateMaxBytes - root.stateHeadroom) {
+      root.editorNote = "TOO MANY SONGS ACROSS YOUR STATIONS"
+      return
     }
     root.customStations = list
     root.restoreStation(currentKey)
@@ -648,30 +712,102 @@ Panel {
   }
 
   // ---------------------------------------------------------- remembered
+  readonly property string statePath: Quickshell.env("HOME") + "/.local/state/omarchy/nv-radio.json"
+  // Limits on the remembered state, so a huge or damaged file can't stall
+  // the shell at startup. Saving keeps well inside them.
+  readonly property int stateMaxBytes: 8388608    // 8 MiB
+  readonly property int maxCustomStations: 50
+  readonly property int maxTracksTotal: 20000
+  // Room left for the station key and volume, which change after the check.
+  readonly property int stateHeadroom: 4096
+
+  // Writes only. preload is off so the shell never reads the whole file here;
+  // stateReader below reads it, capped.
   FileView {
     id: stateFile
-    path: Quickshell.env("HOME") + "/.local/state/omarchy/nv-radio.json"
+    path: root.statePath
+    preload: false
     printErrors: false
-    onLoaded: {
-      try {
-        var s = JSON.parse(text())
-        if (Array.isArray(s.custom)) {
-          root.customStations = s.custom.filter(function(c) {
-            return c && typeof c.id === "string" && /^[a-z0-9]{1,32}$/.test(c.id)
-              && typeof c.name === "string" && Array.isArray(c.files)
-          }).map(function(c) {
-            return { id: c.id, name: root.cleanTitle(c.name).slice(0, 40) || "My Station",
-              files: c.files.filter(function(f) { return typeof f === "string" && f.charAt(0) === "/" }) }
-          }).filter(function(c) { return c.files.length > 0 })
-        }
-        var byKey = typeof s.stationKey === "string" ? root.indexOfKey(s.stationKey) : -1
-        if (byKey >= 0) root.station = byKey
-        else if (Number.isInteger(s.station) && s.station >= 0 && s.station < root.stations.length) root.station = s.station
-        if (Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100) root.volume = s.volume
-      } catch (e) {}
-      root.startUp()
+  }
+
+  // Reads at most stateMaxBytes + 1 bytes. Anything longer is ignored as
+  // damaged, and the radio starts with its defaults.
+  Process {
+    id: stateReader
+    running: true
+    command: ["head", "-c", String(root.stateMaxBytes + 1), "--", root.statePath]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var bytes = data && data.byteLength !== undefined ? data.byteLength : root.utf8Bytes(text)
+        root.restoreState(bytes > root.stateMaxBytes ? null : text, bytes > root.stateMaxBytes)
+        root.startUp()
+      }
     }
-    onLoadFailed: root.startUp()
+    onExited: function(exitCode) { if (exitCode !== 0) root.startUp() }
+  }
+
+  // Before the radio saves over a state file it could not load in full,
+  // keep the original next to it as nv-radio.json.bak.
+  Process {
+    id: stateBackup
+    command: ["cp", "-f", "--", root.statePath, root.statePath + ".bak"]
+    onExited: function(exitCode) {
+      root.backupPending = false
+      if (exitCode !== 0) {
+        root.stateLocked = true
+        console.warn("nv-radio: could not back up " + root.statePath + "; it will not be overwritten")
+        return
+      }
+      if (root.savePending) {
+        root.savePending = false
+        root.saveState()
+      }
+    }
+  }
+
+  function restoreState(raw, tooBig) {
+    raw = String(raw || "")
+    var trimmed = tooBig === true
+    try {
+      if (trimmed || raw === "") return
+      var s = JSON.parse(raw)
+      if (!s || typeof s !== "object") return
+      if (Array.isArray(s.custom)) {
+        var restored = []
+        var tracks = 0
+        for (var i = 0; i < s.custom.length && restored.length < root.maxCustomStations; i++) {
+          var c = s.custom[i]
+          if (!c || typeof c.id !== "string" || !/^[a-z0-9]{1,32}$/.test(c.id)
+              || typeof c.name !== "string" || !Array.isArray(c.files)) continue
+          var room = Math.min(root.scanLimit, root.maxTracksTotal - tracks)
+          if (room <= 0) { trimmed = true; break }
+          var files = []
+          for (var j = 0; j < c.files.length && files.length < room; j++) {
+            var f = c.files[j]
+            if (typeof f === "string" && f.charAt(0) === "/" && root.utf8Bytes(f) <= root.pathMaxBytes) files.push(f)
+          }
+          if (files.length < c.files.length) trimmed = true
+          if (files.length === 0) continue
+          tracks += files.length
+          restored.push({ id: c.id, name: root.cleanTitle(c.name.slice(0, 200)).slice(0, 40) || "My Station", files: files })
+        }
+        if (restored.length < s.custom.length) trimmed = true
+        root.customStations = restored
+      }
+      var byKey = typeof s.stationKey === "string" ? root.indexOfKey(s.stationKey) : -1
+      if (byKey >= 0) root.station = byKey
+      else if (Number.isInteger(s.station) && s.station >= 0 && s.station < root.stations.length) root.station = s.station
+      if (Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100) root.volume = s.volume
+    } catch (e) {
+      trimmed = raw !== ""
+    } finally {
+      if (trimmed) {
+        console.warn("nv-radio: saved state was over its limits; original kept as " + root.statePath + ".bak")
+        root.backupPending = true
+        stateBackup.running = true
+      }
+    }
   }
 
   // Applies the start-up settings once, after the remembered state is in.
@@ -687,9 +823,37 @@ Panel {
     if (root.setting("autoplay", false) === true) root.play()
   }
 
+  // Exactly what saveState writes, so size checks measure the real file.
+  function stateText(custom) {
+    return JSON.stringify({ station: root.station, stationKey: root.current.key,
+      volume: root.volume, custom: custom }, null, 2)
+  }
+
+  function utf8Bytes(str) {
+    var n = 0
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i)
+      if (c < 0x80) n += 1
+      else if (c < 0x800) n += 2
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) { n += 4; i++ }
+      else n += 3
+    }
+    return n
+  }
+
+  property bool backupPending: false  // a .bak copy is in progress; saves wait
+  property bool savePending: false
+  property bool stateLocked: false    // the backup failed: never overwrite the original
+
   function saveState() {
-    stateFile.setText(JSON.stringify({ station: root.station, stationKey: root.current.key,
-      volume: root.volume, custom: root.customStations }, null, 2))
+    if (root.stateLocked) return
+    if (root.backupPending) { root.savePending = true; return }
+    var text = root.stateText(root.customStations)
+    if (root.utf8Bytes(text) > root.stateMaxBytes) {
+      console.warn("nv-radio: state too large to save; keeping the previous file")
+      return
+    }
+    stateFile.setText(text)
   }
 
   // ----------------------------------------------------------------- bar
@@ -1384,6 +1548,7 @@ Panel {
                 : root.scanning && root.library.length === 0 ? "SCANNING " + root.musicDir + "…"
                 : root.library.length === 0 ? "NO MUSIC FOUND IN " + root.musicDir
                 : root.draftCount + " TICKED · " + root.shownLibrary.length + " OF " + root.library.length + " SHOWN"
+                  + (root.scanCut ? " · SCAN LIMIT REACHED" : "")
               color: root.confirmDelete || root.editorNote !== "" ? root.phosphor : root.phosphorDim
               font.family: root.mono
               font.pixelSize: root.px(12)
