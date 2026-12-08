@@ -748,10 +748,17 @@ Panel {
   }
 
   // Before the radio saves over a state file it could not load in full,
-  // keep the original next to it as nv-radio.json.bak.
+  // set the original aside by renaming it to nv-radio.json.<time>.bak.
+  // A rename writes no data, so it can't fill the disk; it moves a symlink
+  // itself rather than following it; and -n (no-replace) never overwrites
+  // anything already at the backup name.
+  property string backupPath: ""
   Process {
     id: stateBackup
-    command: ["cp", "-f", "--", root.statePath, root.statePath + ".bak"]
+    // mv -n reports success even when it skips, so confirm the original
+    // really moved before saying the backup worked.
+    command: ["bash", "-c", "mv -n -T -- \"$1\" \"$2\" && [ ! -e \"$1\" ] && [ ! -L \"$1\" ] && [ -e \"$2\" ]",
+      "nv-radio-backup", root.statePath, root.backupPath]
     onExited: function(exitCode) {
       root.backupPending = false
       if (exitCode !== 0) {
@@ -803,7 +810,8 @@ Panel {
       trimmed = raw !== ""
     } finally {
       if (trimmed) {
-        console.warn("nv-radio: saved state was over its limits; original kept as " + root.statePath + ".bak")
+        root.backupPath = root.statePath + "." + Date.now() + ".bak"
+        console.warn("nv-radio: saved state was over its limits; original kept as " + root.backupPath)
         root.backupPending = true
         stateBackup.running = true
       }
